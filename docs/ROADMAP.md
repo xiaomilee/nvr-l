@@ -2325,3 +2325,16 @@ space 30 / detect 58 / masks 27 / timeline 70 全绿。本机起服务实证：`
 **没做成的一项**：152 不可达（`ping` 回「无法访问目标主机」、curl 000，而 13:49 还连着），
 `deploy_test.py` 连 15 秒超时退出。八项自检留待机器恢复后补跑——**这一项不能算过**。
 `recorder.py` 一行未改；生产机 2.6 未碰。
+
+**补跑（11-17 01:49，批次 24 收尾）**：机器恢复后 `deploy_test.py --fpk
+dist/nvr-0.9.143_x86.fpk` 部署自检**八项全 OK**（`test-reports/deploy-0.9.143.json`，
+部署前版本不可读 → 0.9.143 上线 0.2s，端口顺延 18081 → 18080）。带凭证实证：
+`/api/status` `version=0.9.143`、无 `notify` 键（顶层 23 块）、`/api/notify/test` 与
+`/api/notify/history` 均 200 但响应体是 SPA 兜底的 index.html（`text/html`），与 0.9.142
+上踩过的坑同源——**接口确实没了，不是还在**。日志里两条「缓存落点回退」`[ERR]`
+时间戳 13:58 / 14:03，均为重启前旧记录；重启后 `_cache` 已正确落在
+`/vol1/@appshare/nvr-output/_cache`（01:49 创建），0.9.141 的缓存集中在 152 上工作正常。
+至此批次 24 全部闭环。另：通知删除时漏掉的一行测试夹具挂件
+（`test_detect_boot.py` STATE 里的 `"notifier": None`）以 `8c6de63` 单独清掉，
+批次 24 相关提交（`000ef88` / `8c6de63`）与 0.9.141 / 0.9.142 一并推送 GitHub
+（用户指令「更新到 GitHub 上」），远端 HEAD 与本地一致。生产机 2.6 未碰。
