@@ -66,6 +66,7 @@ import ledger  # noqa: E402
 import detect  # noqa: E402
 import event_shot  # noqa: E402
 import motion_shot  # noqa: E402
+import motion_worker  # noqa: E402
 import archive  # noqa: E402
 import health  # noqa: E402
 import auth  # noqa: E402
@@ -98,6 +99,9 @@ STATE = {
     "detect_device": None,
     # 事件快照（0.9.129）：ShotStore 或 None。None = 不存图（与 0.9.128 同行为）
     "shots": None,
+    # 实时移动检测（0.9.144）：MotionWorker 或 None。None = 取帧层没起
+    # （降级直连抓帧），行为与 0.9.143 完全一致。
+    "motion_live": None,
     # 空间预警结论（0.9.131）：监控线程每 10 分钟更新一次，/api/status 只读它。
     # 空 dict = 还没算过（启动后 20 秒内），前端按"未知"处理，不显示红条。
     "space": {},
@@ -3072,6 +3076,38 @@ def _detect_cfg_snapshot():
     return det, cameras()
 
 
+def _motion_params(cid):
+    """实时移动检测每路问一次的参数包：(分析参数, 忽略区像素矩形, 台账目录名)。
+
+    与 link 的离线判读同源同值：profile / 忽略区 / 画面类型都从 link 取，
+    改一处两边同时生效。返回 None = 这一路不跑实时判定（缩时 off 与离线
+    同覆盖；没有 link 对象时也如实返回 None）。
+    """
+    lo = STATE.get("link")
+    if lo is None:
+        return None
+    # 覆盖口径与离线判读一致（motion_worker.py 文档有说明）：缩时 off 的路
+    # 离线帧差不跑，实时也不跑。
+    try:
+        if lo.condense_mode_of(cid) == "off":
+            return None
+    except Exception:
+        return None
+    cam = lo.cam_of(cid) or {}
+    profile = lo.profiles.get(cid)
+    an = (profile.get("analysis") or {}) if isinstance(profile, dict) else {}
+    # 画面类型与 link.py:497 同口径：auto 不预设，mono 才给黑白那套。
+    sc = str(an.get("scene") or "auto").lower()
+    a = params.resolve(profile, "mono" if sc == "mono" else "color")
+    a["scene"] = sc if sc in ("auto", "mono", "color") else "auto"
+    try:
+        ignore = lo.ignore_cells(cid)
+    except Exception:
+        ignore = []
+    rects = condense.cell_rects(ignore) if ignore else []
+    return {"a": a, "rects": rects, "dname": cam.get("dir_name") or cid}
+
+
 def _make_detect_worker(cfg):
     ff = STATE.get("ffmpeg_bin")
     if not ff:
@@ -3417,6 +3453,10 @@ def status_payload():
                               "stored": 0, "rejected": 0, "failed": 0,
                               "missed": 0, "miss_cached": 0, "running": False,
                               "qsize": 0}),
+        # 实时移动检测（0.9.144）：每路样本数/门槛/窗口态 + 帧总线队列健康。
+        # 只读内存计数，不扫盘；None = 统一取流没跑（诊断页显示「未启用」）。
+        "motion_live": (STATE["motion_live"].status()
+                        if STATE.get("motion_live") else None),
         # 空间预警结论（0.9.131）：只读内存，监控线程 10 分钟更新一次。
         # 这个接口几秒被轮询一次（fnOS 桌面壳也在问），绝不能在这里扫盘。
         # 空 dict = 还没算过，前端按"未知"处理、不显示红条。
@@ -4893,14 +4933,18 @@ def main():
     # 此时重启录制只会把空窗重走一遍（0.9.82）。
     rec.pause_fn = ing.starved_of
 
+    hub = None    # 帧消息总线：统一取流启用时创建，见下；None = 实时移动不跑
     if ing.enabled and ing.items:
         # 取帧层：每路一个常驻 ffmpeg 读本机端口，按间隔解出一张 jpg，
         # 预览 / 移动侦测 / AI 三处共用（各自不再对摄像头建连）。
+        # 帧总线（0.9.144）：取帧落盘成功即发布帧消息，实时移动检测按它消费。
+        # JPEG 文件照旧写——预览接口与 AI 的 frame_path_fn 都还吃它。
+        hub = frames.FrameHub(log=_log_line)
         snap = frames.FrameTapManager(
             ff, a.var, cameras, snapshot_path,
             interval_fn=lambda: (runtime.load_config(a.var).get("snapshot_interval") or 5),
             log=_log_line,
-            upstream_idle_fn=_upstream_idle_for)
+            upstream_idle_fn=_upstream_idle_for, hub=hub)
         snap.url_for = ing.url_for
         STATE["frames"] = snap
         _log_line("统一取流已启用：%d 路各一条 RTSP 连接，预览/移动侦测/AI 共用"
@@ -4944,6 +4988,26 @@ def main():
     except Exception as e:
         STATE["motion_shot"] = None
         _log_line("运动事件快照启动失败（不影响其余链路）：%r" % e)
+
+    # 实时移动检测（0.9.144）：消费取帧层的帧消息做相邻帧差分，运动窗口
+    # 直写台账、开窗那一帧直接进快照——纯移动事件不再等用户打开事件页才补图。
+    # 它不碰 RTSP、不读录像文件、不碰 recorder；取帧层没起（降级直连抓帧）
+    # 就不启动，行为与 0.9.143 完全一致。外层 try 与 AI 检测同款：任何问题
+    # 只记一行，绝不能把服务带死。
+    try:
+        if hub is not None and ff:
+            mw = motion_worker.MotionWorker(
+                ff, hub, record_dir, _motion_params,
+                shots=STATE.get("shots"),
+                tmp_dir=cache.sub(a.var, "tmp"), log=_log_line)
+            mw.start()
+            STATE["motion_live"] = mw
+            _log_line("实时移动检测已启用（消费取帧层帧消息，不新增 RTSP 连接）")
+        else:
+            _log_line("实时移动检测未启用（统一取流未运行）")
+    except Exception as e:
+        STATE["motion_live"] = None
+        _log_line("实时移动检测启动失败（不影响录制/预览/缩时）：%r" % e)
 
     # AI 检测 worker：总闸开了才起（默认关，opt-in）。
     # 外面裹 try：AI 初始化出任何问题都不能把服务带死——录制/预览/缩时是主业，
@@ -5000,6 +5064,15 @@ def main():
             pass
         try:
             STATE.get("detect_worker").stop()
+        except Exception:
+            pass
+        # 实时移动检测先停（0.9.144）：stop 里会把未闭合窗口收口落账，
+        # 而它开窗时投的快照还排在 shots 队列里 —— 所以要赶在 shots 写线程
+        # 停止之前完成这两件事。
+        try:
+            _mw = STATE.get("motion_live")
+            if _mw is not None:
+                _mw.stop()
         except Exception:
             pass
         # 快照写线程放最后停：检测刚停时队列里可能还有一两张，先让它落完。

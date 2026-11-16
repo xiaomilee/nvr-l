@@ -331,6 +331,7 @@ function refreshRes(){
       if(d.detect){ DET.st = d.detect; }
       ING.st = d.ingest || null;
       ING.fr = d.frames || null;
+      ING.ml = d.motion_live || null;
       const r = d.res || {};
       RES.ok = true;
       RES.at = Date.now();

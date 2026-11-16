@@ -219,7 +219,8 @@ for f in ["app/server/nvr_slim.py", "app/server/runtime.py", "app/server/params.
           "app/server/confirm.py",
           # 前端合成器（0.9.123）：打包前的第一步就是它，语法错等于整个构建闸门失效。
           "tools/compose_ui.py",
-          "app/server/event_shot.py", "app/server/motion_shot.py"]:
+          "app/server/event_shot.py", "app/server/motion_shot.py",
+          "app/server/motion_worker.py"]:
     try:
         py_compile.compile(os.path.join(ROOT, f), doraise=True)
     except py_compile.PyCompileError as e:

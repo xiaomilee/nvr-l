@@ -1,4 +1,4 @@
-# 架构说明（0.9.143）
+# 架构说明（0.9.144）
 
 这份文档回答「代码在哪、数据怎么流、某个数字是谁算出来的」。
 它是给要改代码的人看的：先在这里定位模块，再进源码，别在
@@ -52,7 +52,7 @@ app/server/nvr_slim.py   唯一 HTTP 入口：路由、鉴权、线程编排、�
 | `ffmpeg_cmd.py` | ffmpeg / ffprobe 命令行构建 | `precise_cmd` 等 |
 | `recorder.py` | 拉流录制：分片落盘、断流退避重连、跨天换目录、**只消费已封口分片** | `Recorder.status()` `reconfigure()` |
 | `ingest.py` | 统一取流：一条连接供录制 / 取帧 / AI 复用，记录上游字节时间 | `IngestManager.status()` `idle_sec` |
-| `frames.py` | 取帧节拍与快照 tap | `Frames.detail()` |
+| `frames.py` | 取帧节拍与快照 tap；0.9.144 起落盘成功即发布帧消息（`FrameHub` 发布订阅：订阅者独立有界队列、满丢最旧、丢弃数公开，共享同一帧对象引用） | `Frames.detail()` `FrameHub.stats()` |
 | `snapshots.py` | 快照落盘与取图路径 | 快照文件读写 |
 | `pixdiff.py` | 像素差（移动侦测）与自检 | `self_test` |
 | `detect.py` | AI 检测：每路独立节拍 + 有界工作者池、三态 + skip、十个错误码、画面两块区域（ignore/include） | `DetectWorker` `status_of` `apply_regions` |
@@ -62,6 +62,7 @@ app/server/nvr_slim.py   唯一 HTTP 入口：路由、鉴权、线程编排、�
 | `event_index.py` | 可从台账整份重建的 SQLite 索引（WAL） | `ensure` `sync_day` `query` `stats` |
 | `event_shot.py` | 事件快照：确认那一帧落盘（`var/event_shots/<cam>/<日期>/`）、检测框旁挂同名 `.json`、7 天过期、每路每天上限、窗口内取最早一张 | `ShotStore` `find` `shot_of` `boxes_of` `meta_of` `read_meta` `pick` |
 | `motion_shot.py` | 运动事件快照：纯帧差运动事件（AI 没框住）在查询路径发现无图时，后台从 recorder 已录分片抽一帧补进 `var/event_shots/`，时间锚定事件起点、幂等（窗口内已有图就跳过）、队列满丢、分片过期 / 没 ffmpeg 就退化 None，复用 `ShotStore` 落盘与查询，前端零改动 | `MotionShotService` `request` `status` `epoch_of` `locate_segment` |
+| `motion_worker.py` | 实时移动检测（0.9.144）：消费 `FrameTap` 帧消息做相邻帧差分（ffmpeg blend 双图、忽略区涂黑、320×180），运动窗口直写台账（`mv:` 源、跨天自动切分）、开窗那一帧直接进事件快照（补图池口径）。与离线 pixdiff/condense 共享纯算法口径但互不侵入：门槛/窗口参数同源，覆盖口径一致（缩时 off 不跑），基线只吃安静样本（持续活动不会把门槛抬到活动强度之上） | `MotionWorker` `threshold_of` `diff_cmd` |
 | `condense.py` | 判定（只读包大小曲线，不解码）与导出（流复制切段 + concat） | `analyze` 导出函数 |
 | `export.py` | 按时间范围批量导出：挑分片、算边界多给、写 manifest / README、流式打 zip | `select` `totals` `manifest` `readme` `write_zip` `Chunked` |
 | `link.py` | 衔接调度：两种入队节奏共用同一套消费端 | `Link.status()` `reconfigure()` |
@@ -185,6 +186,14 @@ var/event_shots/<cam>/<日期>/<HHMMSS>_<mmm>.jpg   （独立单线程写，7 �
 3. **计数口径**：`_handle` 原先忽略 `offer()` 的返回值，抽到帧就 `extracted += 1`，而落盘层可能以日上限/限流拒收 —— 计数器全绿、列表一张图没有。0.9.135 拆成 `extracted`（抽到帧）/ `stored`（真写进 `event_shots`）/ `rejected`（被拒收），`/api/status` 的 `motion_shot` 一并暴露。
 
 另外单条事件详情（`event_payload`）也会对无图的运动事件投一次补图：从分享链接直接点进来时，列表可能从未被打开过。
+
+**实时移动检测（0.9.144）补上统一帧分发的最后一环**：0.9.143 及之前，移动检测是**离线**的——录像分片封口后由 link 调 `condense.analyze()` → `pixdiff` 解码录像 → 窗口写台账；它服务缩时判定没有问题，但作为事件来源天生慢半拍，纯移动事件的快照只能靠 `motion_shot` 事后回录像补图（用户不打开事件页补图就不会发生）。0.9.144 取帧层每落成一张 JPEG 即向 `FrameHub` 发布帧消息（`(cam_id, seq, ts, jpeg)` 四元组，订阅者独立有界队列、满丢最旧、丢弃计数公开），新模块 `motion_worker.MotionWorker` 单线程消费：相邻帧差分（ffmpeg blend 双图，滤镜逐级对应离线链）→ 忽略区涂黑 → 滚动门槛 → 窗口状态机（pre/post/merge_gap/min_clip 与 `pick_windows` 同口径）→ 直写台账 `mv:` 源（跨天自动切分）→ 开窗那一帧直接 `ShotStore.offer(gap=False)` 进补图池。三条边界与 review 红线一致：
+
+1. **pixdiff.py / condense.py 一行未改**：历史录像分析、缩时静默剔除仍走离线；实时与离线的窗口进同一份台账，`events_of` 按 MOTION_GAP_SEC 合并，重叠区间并成同一运动簇，不双份计事件。
+2. **不新增 RTSP 连接、不读录像文件**：帧来自取帧层发布；差分 subprocess 在 MotionWorker 自己的线程，取帧线程只做一次加锁 append。
+3. **覆盖口径一致**：`condense_mode=off` 的路离线不跑、实时也不跑；参数（灵敏度/忽略区/画面类型）直接复用 link 的 profile 与 `ignore_cells`。
+
+门槛基线只吃**安静样本**：持续活动会把分位基线抬到活动强度之上（门槛爬到 2×活动值就永远判不出运动），所以超门槛样本不进基线，冷启动落到绝对地板、第一对差分即可开窗。诊断页「统一取流」卡显示每路实时帧差样本数 / 门槛 / 窗口态，`status.motion_live.hub` 暴露队列深度与丢弃数。
 
 **补图可自证（0.9.136）**：前两版的问题不是「没实现」，而是「看不到卡在哪」——`stored=0` 可能是录像目录找错、分片已被清、`ffmpeg` 跑不动、目录写不进，四种处置完全不同，而聚合计数把它们混成一个 0。现在每条补图都留一条轨迹（`motion_shot._trace`，环形 6 条）：解析出的目录、`dirs_seen`（真实命中的目录）、`files`/`segs`（当天扫到几个 `.mp4`、其中几个能当全时分片）、定位到的分片与片内偏移、`ffmpeg` 的 stderr 摘要、落盘收没收回。轨迹随 `/api/status` 的 `motion_shot.trace` 暴露。
 

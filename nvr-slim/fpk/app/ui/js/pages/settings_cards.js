@@ -305,8 +305,9 @@ function cardPlay(){
 const DET = { st:null };   /* /api/status 的 detect 快照：loaded/error/avg_ms/per_cam */
 /* 0.9.80 统一取流：每路一条 RTSP 连接 → 本机端口 → 录制/取帧/AI。
    ING.st = {enabled, cams:{id:{port,clients,idle_sec,tries,stall,error,state}}}
-   ING.fr = {id:{frames,ok,interval,age,error}}（老流程时为 null） */
-const ING = { st:null, fr:null };
+   ING.fr = {id:{frames,ok,interval,age,error}}（老流程时为 null）
+   ING.ml = 实时移动检测状态（0.9.144，统一取流没跑时为 null） */
+const ING = { st:null, fr:null, ml:null };
 /* 0.9.122：检测"能不能用"由后端给 state 判（disabled/starting/unavailable/ready），
    这里只做翻译。以前前端自己拼 running/loaded/error 三段判断，同一个现场在
    设置页说"未运行"、在诊断卡说"加载中"——用户不知道该信哪个，也不知道要不要重启。

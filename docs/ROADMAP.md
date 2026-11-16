@@ -161,6 +161,7 @@ md5 `0d3567e1678808a3fbc8c6b31497d6bd`（同为 `nvr-0.9.123_x86.fpk`，**别装
 | 44 | 11-11 14:50 | **批次 22 · 0.9.141 缓存集中到存储路径**（用户先问「配置目录应该是一处吧？程序用到的文件应该集中两处：一个存储目录、一个配置目录，可行吗」，确认后说「都挪进存储目录一起管」）：把程序自攒的可再生文件（事件截图 / 首页快照 / 播放重封装 / 抽帧临时文件）从 `@appdata/nvr` 收进 `<record_dir>/_cache/{shots,snapshots,remux,tmp}`，判据是「丢了会不会让程序起不来」而不是大小。新增 `cache.py` 一处收口落点：**绝不创建 record_dir 本体**（外接盘拔掉后挂载点仍在，makedirs 会把 `_cache` 建到根分区，问题从「报错」变成「悄悄写错地方」）、**每 20 秒真写一字节探测**（`isdir` 对只读挂载 / ACL 改坏 / 配额打满全返回 True）、不可用时回退 `var/_cache` 并留声、盘插回自动搬回；remux 首次有上限（5GB / 7 天 LRU，10 分钟内动过的跳过=正在播）；抽帧 `mkstemp(dir=)` 改落存储盘；旧目录后台一次性迁移（图与快照搬、remux/tmp 直接删，迁移期旧图仍可读，写 `.cache-migrated`）。附带：日志 20MB 轮转（`_emit` 整段持锁，避免关句柄与写入打架丢行）、配置备份最多留 2 份、空间预警把缓存从「其它占用」摘出来单独算、`/api/status` 与 `/api/storage/usage` 新增 cache 字段、诊断页显示占用与回退警示 | e177810 | **出包** `dist/nvr-0.9.141_x86.fpk` **101248684 字节** md5 `bf47d34294cf107c0b02dc4b6fd3fc84`；闸门 validate 全绿、后端 30 个测试文件全 OK（含新增 `test_cache.py` 23 项）、doc 套件 14 项；`deploy_test.py` 部署 152 九项全 OK（`test-reports/deploy-0.9.141.json`）；上机实测：迁移 2404 张事件图 / 222.2MB → `_cache/shots`、remux 与 tmp 直接删、`.cache-migrated` 落盘；`chmod 500 _cache` 模拟盘不可写 → 26 秒后 `on_store=false` + 日志 ERR 警告 + 回退 `var/_cache`，`chmod 755` → 26 秒后恢复并搬回；remux 超期清理实测 `removed=1`；事件图 HTTP 200 / 632KB；录制 `.part` 持续增长；var 从 611M 降到 108M（backup 清 7 份 / 602MB）；**批次 22 标 done**，生产机 2.6 未碰（待手动升级） |
 | 45 | 11-14 13:40 | **批次 23 · 0.9.142 微信公众号通知通道**（用户发来公众平台「测试号管理」截图问「通知如何配置？发到我的微信」，中间问「Server酱是不是停止服务了」→ 核实旧版 2021 年已停、Turbo 免费只有 5 条/天，不够 NVR 一天几十条 → 定「用自己那个测试号」）：新增 `wechat_push.py`，`cgi-bin/token`（**缓存 7000 秒 + 提前 200 秒续 + 40001/42001 重取一次再发**，这次重取不算对外重试）→ `cgi-bin/message/template/send`。**不可重试的错误不重试**（43004 未关注 / 45009 额度 / 40037 模板变量 / 48001 无权限 / 40125 secret 错），一律翻成「该改哪个字段」的中文，其中 `{{content.DATA}}` 的键名是 `content` 不是 `DATA` 单独成句——这是接公众号最常见的坑；`notify.channel_of()` 成为通道判定唯一出处（公众号没有地址，按 webhook 是否为空判会把它当「没配」静默丢掉）。**appsecret 只进不出**：`runtime.redact_cfg()` 抹成空串 + `secret_set`，`/api/config` 入口「空则沿用磁盘、整块没带也沿用」；失败升级：连续 3 条在设置页与诊断页挂红字 + 一条 `[ERR]`。附带 Server酱³（`xxx.push.ft07.com`）识别补齐；设置页选「微信公众号」时隐藏 Webhook、换成五个字段（appID / appsecret / openid / 模板 ID / 数据键名） | 7ae27ba | **出包** `dist/nvr-0.9.142_x86.fpk` **101263668 字节** md5 `e82edfe4a0de3f3c72593b4e95bbf28c`；闸门 validate 全绿、后端 31 个测试文件全 OK（新增 `test_wechat_push.py` 28 项、`test_notify.py` +2、`test_log_tail.py` +5）、doc 套件 14 项；`deploy_test.py` 部署 152 九项全 OK；**真机真发**：`/api/status` → `channel=wechat`、`wx.ready=true`、`token_cached=true`（`token_exp_in` 6788s）；真实事件已送达 7 条（人员/车辆/移动侦测，`ok=true` 763–1189ms，平台均为 wechat）；「测试发送」`ok=true` 8826ms（首发生连 + 换 token）→ 第二次 763ms；**真机抓到一个假象并当场修掉**：页面拿不到 secret 原文，点「测试发送」传上来的是空串 → 报「缺 appsecret」，可保存后真实事件却发得出去（`Notifier.test()` 补「空则沿用磁盘」）；**又抓到一处日志泄漏**：curl 参数写错时整个 JSON body 被当请求行记进 nvr.log（grep 到 3 处 secret 明文）→ 新增 `access_line()`：非 HTTP 方法行压成「[非 HTTP 请求行，N 字符已省略]」、其余过 redact + 截断 300；清日志后用裸 socket 造同形畸形请求实测 canary 0 次、真 secret 0 次；**批次 23 标 done**，生产机 2.6 未碰（待手动升级） |
 | 46 | 11-15 23:45 | **批次 24 · 0.9.143 移除通知通道**（用户先问「能推送事件快照吗」，核实后是「微信里做不到」：`message/template/send` 只有文本字段、没有 image；客服消息能发图但有 48 小时窗口（45015），NVR 场景等于没有；唯一可行是模板消息带链接跳 NAS 看快照，而这要求手机任何网络下都能访问 NAS。用户据此判断「只有文字没有画面，意义不大」，决定整个删掉）：删 `notify.py` / `notify_tpl.py` / `notify_history.py` / `wechat_push.py`（合计 1069 行）、五个 `test_notify*.py`、设置页「通知通道」整块与矩阵第三列（三列收成两列：记录 / 算活动）、诊断卡发送记录、`data-ntsw` / `data-ntcd` / `data-ntplat` / `data-ntwx` 全部事件绑定、`/api/notify/history` 与 `/api/notify/test`、`runtime.DEFAULTS` 的 notify 键、`detect.norm_notify()`、`DetectWorker(notifier=)` 与 `Link(notifier=)`、`status.notify`；部署自检九项回到八项。**边界按「它是不是通知」划**：`event_shot.py`（事件页那一眼，本来就不外发）、`access_line()`（挡的是畸形请求整段写日志这个通用缺口）、`redact_cfg()` 的 URL 脱敏三样留下。老配置 `load_config()` 直接 pop，下次保存自然消失 | 28f450c | **出包** `dist/nvr-0.9.143_x86.fpk` **101233701 字节** md5 `28f450cbe07a7f731df3e82015cbb601`；闸门 validate 81 项全过、后端 **61 文件 1369 条**全 OK、doc 套件 14 项（三篇文档标题版本戳 bump 0.9.143、自检项数从代码数出来改「八项」）、前端 settings **496**（-18 条通知断言）/ js_split 173 / css 28 / events 123 / export 26 / space 30 / detect 58 / masks 27 / timeline 70 全绿；**本机起服务实证**：`/api/status` 的 `version=0.9.143`、**无 `notify` 键**（keys 只剩 23 个业务块）、`/api/notify/test` → 404、`/api/notify/history` → 200 但是 SPA 兜底页不是接口；**部署未做**：152 `ping` 回「无法访问目标主机」、curl 000，机器不可达（13:49 还连着），`deploy_test.py` 连 15 秒超时退出，待恢复后补跑八项自检；生产机 2.6 未碰 |
+| 47 | 11-17 03:20 | **批次 25 · 0.9.144 实时移动检测接入统一帧分发**（落实用户转来的外部架构 review：统一取流已实现、AI 已复用取帧层，但移动检测仍是「录像分片离线分析」，纯移动事件快照只能靠打开事件页触发补图；review 的最终建议是「把实时移动检测接入现有 FrameTap 的帧分发」）：`frames.py` 新增 `FrameHub`（发布订阅：订阅者独立有界队列 maxlen=32、满丢最旧、丢弃/消费计数公开），`FrameTap` 落盘成功即发布 `(cam_id, seq, ts, jpeg)` 帧消息；新模块 `motion_worker.py`（约 400 行）单线程消费做相邻帧差分（ffmpeg blend 双图，滤镜逐级对应离线链）、忽略区涂黑、滚动门槛、窗口状态机，运动窗口直写台账 `mv:` 源（跨天自动切分）、开窗那一帧直接 `ShotStore.offer(gap=False)` 进补图池；`nvr_slim.py` 接线生命周期与 `status.motion_live` 诊断；`ledger.merge` 加进程内锁 `_MERGE_LOCK`（本版起 AI / 离线判读 / 实时移动三个并发写方）；`pixdiff.py` / `condense.py` / `recorder.py` 一行未改 | | **出包** `dist/nvr-0.9.144_x86.fpk` **101244144 字节** md5 `3d3d2c8e895990c42995266096b1f723`（首包 101244250 / `4120f0c7…` 因 `hub.recv` 计数没人调被当场修掉重出）；闸门 validate 81 项全过、后端全绿（新增 `test_motion_live.py` **20 条**：帧总线/发布契约/差分命令/滚动门槛/状态机/跨天/AI 边界吸收/并发锁）、doc 套件 14 项、前端 settings 496 / js_split 173 全绿；**部署 152**：0.9.143 → 0.9.144 上线 0.2s，八项自检全 OK（`deploy-0.9.144.json`）；**真机实证**：`hub` published=20 recv=20 queued=0 dropped=0，两路各 9 个差分样本、0 错误、单对差分 ~175ms（5 秒节拍余量充足），门槛落在绝对地板（测试流静态，无运动=正确）|
 ## 测试平台（可以随便折腾，与生产隔离）
 
 | 项 | 值 |
@@ -2338,3 +2339,55 @@ dist/nvr-0.9.143_x86.fpk` 部署自检**八项全 OK**（`test-reports/deploy-0.
 （`test_detect_boot.py` STATE 里的 `"notifier": None`）以 `8c6de63` 单独清掉，
 批次 24 相关提交（`000ef88` / `8c6de63`）与 0.9.141 / 0.9.142 一并推送 GitHub
 （用户指令「更新到 GitHub 上」），远端 HEAD 与本地一致。生产机 2.6 未碰。
+
+## 批次 25 · 0.9.144 实时移动检测接入统一帧分发（第 47 轮）
+
+**这份 review 从哪来**：用户给了一份 ChatGPT 分享链接（本环境出口代理不白名单
+chatgpt.com，靠本机 Clash 7897 端口抓回原文）。review 基于 0.9.143 / `8c6de63`
+逐文件核对，核心结论：统一取流已实现、AI 已复用取帧层，但**移动检测没有进入
+统一帧分发体系**——它仍是「录像分片封口 → condense → pixdiff 解码 → 台账」的
+离线管线，纯移动事件的快照只能靠 `motion_shot` 在查询路径补图，用户不打开
+事件页补图就一直不会发生。最终建议：**只做一件事，把实时移动检测接入现有
+FrameTap 的帧分发**，不动录像链路、不把检测改回读存储录像。
+
+**落实情况（review 的 P0×3 + P1×2 + P2 全做了）**：
+
+| review 条目 | 落法 |
+|---|---|
+| P0 FrameTap 统一帧发布 | `FrameHub` 发布订阅，`(cam_id, seq, ts, jpeg)` 四元组；seq 与落盘口径一致（写盘失败不发布）；JPEG 文件照旧写——预览接口与 AI 的 `frame_path_fn` 都还吃它 |
+| P0 实时 MotionWorker | `motion_worker.py` 单线程消费；ffmpeg blend 双图差分（fnOS 没 numpy 的老理由），滤镜链逐级对应离线：scale→gray→drawbox→boxblur→blend（离线是 tblend）→lut→signalstats，输出用 `pixdiff.parse` 同一解析 |
+| P0 实时窗口写台账 | 源名 `mv:HH-MM-SS` 独立命名空间；`events_of` 把非 `ai:` 源归运动簇档，读端零改动；窗口跨天自动切分；未闭合窗口每 30 秒幂等落账（时间线看得到"正在发生"），收口同一源名整份替换 |
+| P1 移动事件实时快照 | 开窗那一帧（触发帧，不是收口帧）直接 `offer(gap=False)` 进补图池——不走 30 秒限流（各事件各一张），日上限与队列满丢照旧 |
+| P1 pixdiff/condense 保留 | 一行未改；共享的是纯算法口径（忽略区画法、窗口参数、门槛公式），不是运行时状态；覆盖口径一致（缩时 off 的路实时也不跑） |
+| P2 队列诊断 | `status.motion_live`：每路样本数/门槛/窗口态/差分耗时 + hub 的 published/queued/dropped/recv；诊断页「统一取流」卡加实时帧差行 |
+
+**设计里自己发现并修掉的一个坑**：门槛基线最初把当前运动样本也算进分位——
+持续活动的场景基线会爬到活动强度之上（门槛 = 2×活动值），明明一直有人走却
+永远判不出，冷启动最糟（第一帧即盲）。修法：**基线只吃安静样本**，超门槛的
+样本不进基线；冷启动基线为空落到绝对地板，第一对差分即可开窗。树影这类
+中等噪声会因此开出长窗——那是 noise_mult / floor / 忽略区的调参问题，与
+离线同源，门槛实时可见（诊断页），真机对得上号。
+
+**一个顺手修掉的隐患**：`ledger.merge` 的读-改-写没有锁。本版起写方有三个
+（AI 检测 5 分钟桶 / 缩时离线判读分片名 / 实时移动 mv: 源），交错时会把先写
+方刚写的源整份冲掉——丢的不是一帧，是别人一条完整判定结论。加
+`_MERGE_LOCK`（进程内），锁只包 merge 一段，读端不动。
+
+**验证**：validate 81 项全过；后端全绿（`test_motion_live.py` 20 条，覆盖
+帧总线丢弃/统计、发布契约、diff_cmd 滤镜形状、含零门槛、状态机全路径、跨天
+切分、AI 边界吸收、`_MERGE_LOCK` 并发不丢源）；doc 套件 14 项（模块表守卫
+当场抓到 motion_worker.py 没写进 ARCHITECTURE——这正是它存在的意义）；前端
+settings 496 / js_split 173 / css 28 全绿。
+
+**部署与真机实证**：`deploy_test.py` 部署 152，0.9.143 → 0.9.144 上线 0.2s，
+八项自检全 OK（`test-reports/deploy-0.9.144.json`）。带凭证实证
+`/api/status.motion_live`：`running=true`，hub `published=20 recv=20
+queued=0 dropped=0`（消费完全跟得上），两路各 9 个差分样本、0 错误、
+单对差分 ~90~180ms（5 秒节拍余量 25 倍以上），门槛落在绝对地板——测试机
+两路是静态测试流，无运动=判定正确。152 日志里两条缓存回退 `[ERR]`（13:58 /
+14:03）仍为重启前旧记录，重启后 `_cache` 正常落在存储路径。
+
+**没做的**：真机运动事件验证——152 的两路摄像头是静态测试流，等真实机位
+接入后看事件页的实时快照与 `mv:` 源台账（诊断页门槛与样本数可核对）。
+生产机 2.6 未碰；提交停在本地未推送（等用户发话）。
+

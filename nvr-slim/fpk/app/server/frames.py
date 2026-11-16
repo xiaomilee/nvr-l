@@ -19,6 +19,7 @@ import os
 import subprocess
 import threading
 import time
+from collections import deque
 
 SOI = b"\xff\xd8"
 EOI = b"\xff\xd9"
@@ -28,6 +29,73 @@ NO_FRAME_SEC = 30
 # 只是白烧 CPU（真机 2026-10-26 断流期间每路都在做这件事）。
 UPSTREAM_QUIET_SEC = 3.0          # 30 秒没出图 → 重启这一路的取帧进程
 MAX_BACKOFF = 60
+
+
+class FrameHub:
+    """帧消息发布订阅：取帧层每落成一张 JPEG，就把帧广播给所有订阅者。
+
+    帧消息是 `(cam_id, seq, ts, jpeg_bytes)` 四元组——这是批次 25（0.9.144）把
+    实时移动检测接进统一帧分发的地基。此前「frames 复用」是文件中转：AI 读
+    `snapshots/<id>.jpg` 这个最新文件，谁都没有"这一帧"这个对象。现在取帧层
+    在落盘成功的同一刻发布帧消息，消费者拿到的是同一帧的引用，不再依赖
+    「再去读一次文件」——文件继续写（预览接口与旧逻辑都要它），但它降级为
+    给 HTTP 用的镜像，不再是消费者之间的传递介质。
+
+    三条约束（与 ingest 的消费者隔离同一条血脉）：
+
+    1. **发布绝不阻塞**。publish 只做加锁 + deque append，微秒级；订阅者
+       慢不慢、死不死都不影响取帧线程的出帧节奏。
+    2. **慢消费者丢帧不丢序**。每个订阅者独立有界队列（maxlen），满了丢
+       **最旧**的——帧差宁可少看几帧，也不能让队列把内存吃穿。丢帧计数
+       公开（见 stats()），诊断页看得到积压与丢弃。
+    3. **多消费者共享同一帧对象**。jpeg bytes 不可变，广播的是引用不是
+       拷贝；一行 720p JPEG 约 100~200KB，队列深度按帧数计，内存有界。
+    """
+
+    def __init__(self, log=None, maxlen=32):
+        self.log = log or (lambda m: None)
+        self.maxlen = max(1, int(maxlen))
+        self._subs = {}                     # name -> 订阅 dict
+        self._lock = threading.Lock()       # 保护 _subs 与 published 计数
+        self.published = 0                  # 累计发布的帧数
+
+    def subscribe(self, name):
+        """登记一个订阅者，返回它专属的句柄（含自己的队列与计数）。"""
+        sub = {"name": str(name), "q": deque(maxlen=self.maxlen),
+               "dropped": 0, "recv": 0}
+        with self._lock:
+            self._subs[sub["name"]] = sub
+        return sub
+
+    def unsubscribe(self, name):
+        with self._lock:
+            self._subs.pop(str(name), None)
+
+    def publish(self, frame):
+        """广播一帧。非阻塞：队列满的订阅者丢最旧帧并计数，绝不等待。"""
+        with self._lock:
+            self.published += 1
+            for sub in self._subs.values():
+                q = sub["q"]
+                if len(q) >= self.maxlen:   # deque(maxlen) 会自己弹最旧，
+                    sub["dropped"] += 1     # 这里只负责把账记上
+                q.append(frame)
+
+    def recv(self, sub, frame):
+        """订阅者自己消费后调一下：把"收到几帧"记进统计。"""
+        try:
+            sub["recv"] += 1
+        except (KeyError, TypeError):
+            pass
+
+    def stats(self):
+        """诊断：发布量、每个订阅者的队列深度 / 丢弃 / 已消费。"""
+        with self._lock:
+            return {"published": self.published,
+                    "maxlen": self.maxlen,
+                    "subs": {n: {"queued": len(s["q"]), "dropped": s["dropped"],
+                                 "recv": s["recv"]}
+                             for n, s in self._subs.items()}}
 
 
 def jpeg_split(buf, on_frame):
@@ -54,7 +122,7 @@ class FrameTap:
     """一路：一个 ffmpeg 常驻进程 → 一张 `snapshots/<id>.jpg`。"""
 
     def __init__(self, ffmpeg, cam_id, url_fn, out_path, interval=5, log=None,
-                 upstream_idle_fn=None):
+                 upstream_idle_fn=None, hub=None):
         self.ffmpeg = ffmpeg
         self.cid = cam_id
         self.url_fn = url_fn               # 每次重启用一次：取流端口可能变了
@@ -63,6 +131,8 @@ class FrameTap:
         self.log = log or (lambda m: None)
         # 注入：返回上游（取流层）多少秒没字节；None = 不知道（走直连时）
         self.upstream_idle_fn = upstream_idle_fn
+        # 帧消息总线（0.9.144）：None = 只写文件不发布（老行为）。
+        self.hub = hub
         self.proc = None
         self.ok = None                     # None=还没试过 / True / False
         self.frames = 0
@@ -163,7 +233,15 @@ class FrameTap:
         self.ok = True
         self.last_error = ""
         self._skip_tries = 0
-        self._write(data)
+        if self._write(data) and self.hub is not None:
+            # 落盘成功才发布：seq 是「成功落盘的张数」，发布序号与文件口径
+            # 一致，消费者用 (cid, seq) 就能判断"这张我处理过没有"。发布本身
+            # 是加锁 append（微秒级），ffmpeg 读线程不会被拖慢（帧差计算在
+            # MotionWorker 自己的线程里做，见 motion_worker.py）。
+            try:
+                self.hub.publish((self.cid, self.seq, self.last_frame, data))
+            except Exception as e:              # 总线故障不许影响取帧
+                self.log("帧发布异常（%s）：%r" % (self.cid, e))
 
     def _kill(self):
         p, self.proc = self.proc, None
@@ -234,7 +312,7 @@ class FrameTapManager:
     """按摄像头列表维护一组 FrameTap，对外形状与 SnapshotWorker.status() 对齐。"""
 
     def __init__(self, ffmpeg, var_dir, cams_fn, snap_path_fn,
-                 interval_fn=None, log=None, upstream_idle_fn=None):
+                 interval_fn=None, log=None, upstream_idle_fn=None, hub=None):
         self.ffmpeg = ffmpeg
         self.var_dir = var_dir
         self.cams_fn = cams_fn
@@ -242,6 +320,7 @@ class FrameTapManager:
         self.interval_fn = interval_fn or (lambda: 5)
         self.log = log or (lambda m: None)
         self.upstream_idle_fn = upstream_idle_fn   # 由 nvr_slim 注入，见 FrameTap
+        self.hub = hub                             # 帧消息总线（0.9.144），可 None
         self.items = {}
 
     def start(self):
@@ -265,7 +344,8 @@ class FrameTapManager:
                 tap.stop()
             tap = FrameTap(self.ffmpeg, cid, self._url_fn(cid),
                            self.snap_path_fn(cid), interval=itv, log=self.log,
-                           upstream_idle_fn=self.upstream_idle_fn)
+                           upstream_idle_fn=self.upstream_idle_fn,
+                           hub=self.hub)
             self.items[cid] = tap
             tap.start()
 

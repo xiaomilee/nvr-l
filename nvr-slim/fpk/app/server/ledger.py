@@ -18,6 +18,7 @@
 import json
 import os
 import re
+import threading
 import time
 
 # 与 params.ANALYSIS_DEFAULTS["merge_gap"] 对齐：两段活动间隔不超过它就算同一事件
@@ -117,7 +118,21 @@ def union(windows, gap=GAP_SEC):
     return [[_round2(s), _round2(e)] for s, e in out]
 
 
+# merge() 的读-改-写必须互斥（0.9.144）。写方有三个：AI 检测（5 分钟桶）、
+# 缩时离线判读（分片名）、实时移动检测（mv: 源）。三者都在本进程内，但合并是
+# 「读整份 → 改一个源 → 写回」，不加锁时两个写方交错会把先写的那个源整份冲掉
+# ——丢的不是一帧，是别人一条完整的判定结论。锁只包 merge 一段，读端不动。
+_MERGE_LOCK = threading.Lock()
+
+
 def merge(root, dname, date, src_name, start_sec, windows, density=0.0, engine=None):
+    """merge 的对外入口：持锁调用真正的读-改-写（见 _MERGE_LOCK 说明）。"""
+    with _MERGE_LOCK:
+        return _merge_do(root, dname, date, src_name, start_sec,
+                         windows, density, engine)
+
+
+def _merge_do(root, dname, date, src_name, start_sec, windows, density=0.0, engine=None):
     """一个分片的判定结论并入台账（原子写）。
 
     windows 是分片内秒，这里负责换算成当天钟点秒并夹进 [0, 86400]。

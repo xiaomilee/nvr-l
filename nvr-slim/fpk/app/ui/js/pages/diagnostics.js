@@ -391,6 +391,7 @@ function cardGaps(){
    现在连接只有一条，看 idle_sec 就知道是不是取流本身没数据。 */
 function cardIngest(){
   const st = ING.st;
+  const ml = ING.ml;   /* 实时移动检测状态（0.9.144）：与取流同源，放同一张卡 */
   if(!st || st.enabled !== true){
     return '<div class="dcard"><div class="dh">统一取流<span class="tg">每路一条连接</span>'
       + '<span class="rt">未启用</span></div>'
@@ -430,6 +431,16 @@ function cardIngest(){
         + (c.last_pause_sec && c.last_pause_sec !== c.pause_max_sec
             ? "，最近 " + c.last_pause_sec + " 秒" : "");
       if(fr) tail += " · 取帧 " + (fr.frames|0) + " 张/" + (fr.interval||"–") + "s";
+      /* 实时帧差（0.9.144）：这路的 MotionWorker 活不活、门槛多少。要能分辨
+         「没启用」（统一取流没跑）和「启用了但样本 0」（帧差没跟上）——
+         后者配合 ING.ml.hub 的丢弃数能看出是队列积压还是差分失败。 */
+      const mv = ml && ml.cams && ml.cams[id] ? ml.cams[id] : null;
+      if(mv){
+        tail += " · 实时帧差 " + (mv.samples|0) + " 样本"
+          + (mv.th ? (" · 门槛 " + mv.th) : "")
+          + (mv.open ? " · 运动中" : "")
+          + (mv.errors ? (" · 差分失败 " + mv.errors) : "");
+      }
       return '<div class="recrow"><i style="background:' + dot + '"></i>'
         + '<b>' + esc(c.name || id) + '</b><span>' + esc(tail) + '</span></div>'
         + ((c.error || (fr && fr.error))
