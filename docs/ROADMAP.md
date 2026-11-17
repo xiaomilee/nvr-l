@@ -162,6 +162,7 @@ md5 `0d3567e1678808a3fbc8c6b31497d6bd`（同为 `nvr-0.9.123_x86.fpk`，**别装
 | 45 | 11-14 13:40 | **批次 23 · 0.9.142 微信公众号通知通道**（用户发来公众平台「测试号管理」截图问「通知如何配置？发到我的微信」，中间问「Server酱是不是停止服务了」→ 核实旧版 2021 年已停、Turbo 免费只有 5 条/天，不够 NVR 一天几十条 → 定「用自己那个测试号」）：新增 `wechat_push.py`，`cgi-bin/token`（**缓存 7000 秒 + 提前 200 秒续 + 40001/42001 重取一次再发**，这次重取不算对外重试）→ `cgi-bin/message/template/send`。**不可重试的错误不重试**（43004 未关注 / 45009 额度 / 40037 模板变量 / 48001 无权限 / 40125 secret 错），一律翻成「该改哪个字段」的中文，其中 `{{content.DATA}}` 的键名是 `content` 不是 `DATA` 单独成句——这是接公众号最常见的坑；`notify.channel_of()` 成为通道判定唯一出处（公众号没有地址，按 webhook 是否为空判会把它当「没配」静默丢掉）。**appsecret 只进不出**：`runtime.redact_cfg()` 抹成空串 + `secret_set`，`/api/config` 入口「空则沿用磁盘、整块没带也沿用」；失败升级：连续 3 条在设置页与诊断页挂红字 + 一条 `[ERR]`。附带 Server酱³（`xxx.push.ft07.com`）识别补齐；设置页选「微信公众号」时隐藏 Webhook、换成五个字段（appID / appsecret / openid / 模板 ID / 数据键名） | 7ae27ba | **出包** `dist/nvr-0.9.142_x86.fpk` **101263668 字节** md5 `e82edfe4a0de3f3c72593b4e95bbf28c`；闸门 validate 全绿、后端 31 个测试文件全 OK（新增 `test_wechat_push.py` 28 项、`test_notify.py` +2、`test_log_tail.py` +5）、doc 套件 14 项；`deploy_test.py` 部署 152 九项全 OK；**真机真发**：`/api/status` → `channel=wechat`、`wx.ready=true`、`token_cached=true`（`token_exp_in` 6788s）；真实事件已送达 7 条（人员/车辆/移动侦测，`ok=true` 763–1189ms，平台均为 wechat）；「测试发送」`ok=true` 8826ms（首发生连 + 换 token）→ 第二次 763ms；**真机抓到一个假象并当场修掉**：页面拿不到 secret 原文，点「测试发送」传上来的是空串 → 报「缺 appsecret」，可保存后真实事件却发得出去（`Notifier.test()` 补「空则沿用磁盘」）；**又抓到一处日志泄漏**：curl 参数写错时整个 JSON body 被当请求行记进 nvr.log（grep 到 3 处 secret 明文）→ 新增 `access_line()`：非 HTTP 方法行压成「[非 HTTP 请求行，N 字符已省略]」、其余过 redact + 截断 300；清日志后用裸 socket 造同形畸形请求实测 canary 0 次、真 secret 0 次；**批次 23 标 done**，生产机 2.6 未碰（待手动升级） |
 | 46 | 11-15 23:45 | **批次 24 · 0.9.143 移除通知通道**（用户先问「能推送事件快照吗」，核实后是「微信里做不到」：`message/template/send` 只有文本字段、没有 image；客服消息能发图但有 48 小时窗口（45015），NVR 场景等于没有；唯一可行是模板消息带链接跳 NAS 看快照，而这要求手机任何网络下都能访问 NAS。用户据此判断「只有文字没有画面，意义不大」，决定整个删掉）：删 `notify.py` / `notify_tpl.py` / `notify_history.py` / `wechat_push.py`（合计 1069 行）、五个 `test_notify*.py`、设置页「通知通道」整块与矩阵第三列（三列收成两列：记录 / 算活动）、诊断卡发送记录、`data-ntsw` / `data-ntcd` / `data-ntplat` / `data-ntwx` 全部事件绑定、`/api/notify/history` 与 `/api/notify/test`、`runtime.DEFAULTS` 的 notify 键、`detect.norm_notify()`、`DetectWorker(notifier=)` 与 `Link(notifier=)`、`status.notify`；部署自检九项回到八项。**边界按「它是不是通知」划**：`event_shot.py`（事件页那一眼，本来就不外发）、`access_line()`（挡的是畸形请求整段写日志这个通用缺口）、`redact_cfg()` 的 URL 脱敏三样留下。老配置 `load_config()` 直接 pop，下次保存自然消失 | 28f450c | **出包** `dist/nvr-0.9.143_x86.fpk` **101233701 字节** md5 `28f450cbe07a7f731df3e82015cbb601`；闸门 validate 81 项全过、后端 **61 文件 1369 条**全 OK、doc 套件 14 项（三篇文档标题版本戳 bump 0.9.143、自检项数从代码数出来改「八项」）、前端 settings **496**（-18 条通知断言）/ js_split 173 / css 28 / events 123 / export 26 / space 30 / detect 58 / masks 27 / timeline 70 全绿；**本机起服务实证**：`/api/status` 的 `version=0.9.143`、**无 `notify` 键**（keys 只剩 23 个业务块）、`/api/notify/test` → 404、`/api/notify/history` → 200 但是 SPA 兜底页不是接口；**部署未做**：152 `ping` 回「无法访问目标主机」、curl 000，机器不可达（13:49 还连着），`deploy_test.py` 连 15 秒超时退出，待恢复后补跑八项自检；生产机 2.6 未碰 |
 | 47 | 11-17 03:20 | **批次 25 · 0.9.144 实时移动检测接入统一帧分发**（落实用户转来的外部架构 review：统一取流已实现、AI 已复用取帧层，但移动检测仍是「录像分片离线分析」，纯移动事件快照只能靠打开事件页触发补图；review 的最终建议是「把实时移动检测接入现有 FrameTap 的帧分发」）：`frames.py` 新增 `FrameHub`（发布订阅：订阅者独立有界队列 maxlen=32、满丢最旧、丢弃/消费计数公开），`FrameTap` 落盘成功即发布 `(cam_id, seq, ts, jpeg)` 帧消息；新模块 `motion_worker.py`（约 400 行）单线程消费做相邻帧差分（ffmpeg blend 双图，滤镜逐级对应离线链）、忽略区涂黑、滚动门槛、窗口状态机，运动窗口直写台账 `mv:` 源（跨天自动切分）、开窗那一帧直接 `ShotStore.offer(gap=False)` 进补图池；`nvr_slim.py` 接线生命周期与 `status.motion_live` 诊断；`ledger.merge` 加进程内锁 `_MERGE_LOCK`（本版起 AI / 离线判读 / 实时移动三个并发写方）；`pixdiff.py` / `condense.py` / `recorder.py` 一行未改 | | **出包** `dist/nvr-0.9.144_x86.fpk` **101244144 字节** md5 `3d3d2c8e895990c42995266096b1f723`（首包 101244250 / `4120f0c7…` 因 `hub.recv` 计数没人调被当场修掉重出）；闸门 validate 81 项全过、后端全绿（新增 `test_motion_live.py` **20 条**：帧总线/发布契约/差分命令/滚动门槛/状态机/跨天/AI 边界吸收/并发锁）、doc 套件 14 项、前端 settings 496 / js_split 173 全绿；**部署 152**：0.9.143 → 0.9.144 上线 0.2s，八项自检全 OK（`deploy-0.9.144.json`）；**真机实证**：`hub` published=20 recv=20 queued=0 dropped=0，两路各 9 个差分样本、0 错误、单对差分 ~175ms（5 秒节拍余量充足），门槛落在绝对地板（测试流静态，无运动=正确）|
+| 48 | 11-17 09:26 | **批次 26 · 0.9.145 事件页卡片布局：文字头三行压一行、快照说明叠图**（用户反馈「调整文字布局，把显示高度留给内容画面」）：`events.js` 文字头（时间 / 机位·时长·置信度 / 标签）从三行压成一行横排（窄屏放不下时标签掉行不截断、meta 自带 ellipsis），`evshotcap` 快照时刻说明从图下另占一行改为叠在图上的底部渐变条（深底浅字、`pointer-events:none` 点击穿透开浮层），加载骨架同步为一条文字灰条 + 16:9 图块；每卡省约 60px 高度全部让给快照画面 | | 纯前端（events.js / pages.css / compose_ui 重新合成 index.html），服务端与数据接口零改动；闸门 events 123 项全过（含「快照时刻文案」断言不受叠层影响）、css 28 / js 173 / settings 496 全绿；**出包** `dist/nvr-0.9.145_x86.fpk` **101244342 字节** md5 `07d2ac7d4d5bb317aa8caf12961451af`；**部署 152**：0.9.144 → 0.9.145 上线 0.1s，八项自检全 OK（`deploy-0.9.145.json`，09:26 完成，避开 09:30 的阶段 2 观察采集窗口）|
 ## 测试平台（可以随便折腾，与生产隔离）
 
 | 项 | 值 |
@@ -2390,4 +2391,26 @@ queued=0 dropped=0`（消费完全跟得上），两路各 9 个差分样本、0
 **没做的**：真机运动事件验证——152 的两路摄像头是静态测试流，等真实机位
 接入后看事件页的实时快照与 `mv:` 源台账（诊断页门槛与样本数可核对）。
 生产机 2.6 未碰；提交停在本地未推送（等用户发话）。
+
+## 批次 26 · 0.9.145 事件页卡片布局（第 48 轮）
+
+**起因**：用户一句「调整文字布局，把显示高度留给内容画面」。0.9.139 大图常驻后，
+卡片头部仍是三行文字（时间 / 机位·时长·置信度 / 标签），图下还有一行快照说明——
+文字合计吃掉约 60px，手机上一屏少看近半张图。
+
+**改法（三条，每条都可独立回退）**：
+1. 文字头一行横排：`.evmain` 改 flex 行，时间左、meta 中（ellipsis）、标签右贴齐；
+   窄屏放不下时标签掉行不截断——类别徽标截了就认不出类别，宁掉行不截断。
+2. 快照说明叠图：`evshotcap` 移进 `evshotwrap`，绝对定位 + 底部渐变（深底浅字、
+   点击穿透到图）。bad 态（图加载失败）时失败文案的不透明背景盖住它，那格失败说明
+   是唯一的字——弱网语义不变。
+3. 加载骨架同步：一条文字灰条 + 16:9 图块，跟新卡片同形。
+
+**测试边界**：events.test.js 123 条断言全部是「文本内容 + 关键 class」级别，不锁
+DOM 位置——说明行移进图容器、文字头改排布都不需要动断言，这正是当初把契约写成
+文本级而不是结构级的回报。
+
+**没做的**：放大浮层（evzoom）的说明行没动——那本来就是浮层里的一行，不占画面
+高度。生产机 2.6 未碰；提交停在本地未推送。
+
 

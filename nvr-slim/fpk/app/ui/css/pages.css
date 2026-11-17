@@ -505,13 +505,16 @@ html[data-theme="dark"] .logbtn[disabled]{opacity:.3}
 .evstrip{flex:0 0 4px;border-radius:2px;background:var(--warn)}
 .evstrip.person{background:var(--primary)}
 .evstrip.vehicle{background:var(--ev-veh)}
-.evmain{flex:1;min-width:0}
-.evtime{font-size:15.5px;font-weight:600;letter-spacing:-.3px}
-.evmeta{margin-top:2px;font-size:11.5px;color:var(--faint);overflow:hidden;white-space:nowrap;
-  text-overflow:ellipsis}
-/* 标签（0.9.138 起归左列，横排在机位行下面）：以前挂在缩略图下面，
-   会把右列撑得比文字块高，缩略图怎么缩都"填不满"卡片高度。 */
-.evtags{display:flex;flex-wrap:wrap;gap:3px;margin-top:5px}
+/* 0.9.145 文字头压成一行：时间 / 机位·时长·置信度 / 标签横排一行 ——
+   大图是事件卡的主角，头部从三行压到一行，省下的高度全让给画面。
+   窄屏放不下时 flex-wrap 允许标签掉到第二行：宁掉行不截断，
+   类别徽标截了就认不出类别；meta 自己带 ellipsis。 */
+.evmain{flex:1;min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:2px 8px}
+.evtime{font-size:15.5px;font-weight:600;letter-spacing:-.3px;flex:0 0 auto}
+.evmeta{font-size:11.5px;color:var(--faint);overflow:hidden;white-space:nowrap;
+  text-overflow:ellipsis;flex:1;min-width:0}
+/* 标签（0.9.138 起归左列）：0.9.145 起横排在同一行右端，不掉行时贴右对齐。 */
+.evtags{display:flex;flex-wrap:nowrap;gap:3px;margin-left:auto}
 /* 事件快照（0.9.129）→ 0.9.139 全部大图：
    用户定版「或者全部大图」——列表就是要一眼看清，展开才能看到大图不妥。
    有图的事件卡片直接画整卡宽大图（第二行，常驻不用展开），小缩略图取消；
@@ -524,7 +527,13 @@ html[data-theme="dark"] .logbtn[disabled]{opacity:.3}
 .evshotwrap{position:relative;flex:1 1 100%;line-height:0;border-radius:10px;
   overflow:hidden;background:var(--fill)}
 .evshotwrap .evshot{border-radius:0}
-.evshotcap{flex:1 1 100%;margin-top:4px;font-size:11px;line-height:1.5;color:var(--faint)}
+/* 快照说明（0.9.145）：叠在图上的底部渐变条，不再在图下另占一行 ——
+   图的高度就是画面的高度。gradient 上端留 16px 呼吸区，深底浅字保证
+   压在亮画面上也读得清；pointer-events:none 让点击穿透到图（点图开浮层）。
+   bad 态（图没加载出来）时 ::after 的不透明背景盖住整格，失败说明是唯一的字。 */
+.evshotcap{position:absolute;left:0;right:0;bottom:0;padding:16px 10px 5px;
+  font-size:11px;line-height:1.4;color:#e7eaf0;text-align:left;
+  background:linear-gradient(transparent, rgba(8,10,14,.62));pointer-events:none}
 /* 展开详情（0.9.139 起只剩动作区，整卡宽独占一行）：换行间距由 .evcard 的
    gap 出，各段落自己的 margin-top 归零，避免双重间距。 */
 .evopen{flex:1 1 100%;min-width:0}
@@ -604,11 +613,10 @@ html[data-theme="dark"] .logbtn[disabled]{opacity:.3}
 
 /* 弱网加载骨架（0.9.132）：慢网里"正在读台账"一行字要等十几秒，页面没别的东西在动，
    用户分不清"在读"还是"卡死"。灰块不做扫光动画 —— 飘动的动画反而像"还要等"。
-   0.9.139 骨架跟随新卡片形状：两行文字灰条 + 一块 16:9 的大图灰块。 */
+   0.9.145 骨架跟随新卡片形状：一条文字灰条 + 一块 16:9 的大图灰块。 */
 .evsk{display:flex;flex-wrap:wrap;gap:10px;padding:10px 11px;margin-bottom:8px;
   background:var(--surface);border-radius:13px}
 .evsk span{flex:1 1 100%;height:11px;border-radius:6px;background:var(--fill)}
-.evsk b{flex:1 1 55%;height:9px;border-radius:6px;background:var(--fill)}
 .evsk i{flex:1 1 100%;aspect-ratio:16/9;border-radius:10px;background:var(--fill)}
 /* 明确的失败态：给重试钮，弱网失败多在翻页/切筛选时，用户就在这屏。 */
 .evfail{display:flex;flex-direction:column;align-items:center;gap:8px;padding:20px 16px;

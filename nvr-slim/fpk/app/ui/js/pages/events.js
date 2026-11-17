@@ -179,13 +179,16 @@ function evBoxLayer(id){
    开始后 N 秒」，N 用服务端算好的 offset，前端不重新减。 */
 function evShotHtml(ev){
   const sh = (ev && ev.shot) || null;
+  /* 0.9.145：说明行移进图容器叠在图上（底部渐变），不再在图下面占一行 ——
+     事件卡的高度就该给画面，文字只留头部一行。bad 态（图没加载出来）时
+     失败文案的不透明背景会盖住它，那一个格里失败说明是唯一的字。 */
   return '<div class="evshotwrap">'
     + '<img class="evshot" src="' + esc(sh.url) + '" alt="" loading="lazy"'
     + ' decoding="async" data-evzoom="' + esc(ev.id) + '" title="点开看大图"'
     + ' onerror="' + EV_SHOT_ONERR + '">'
     + evBoxLayer(ev.id)
-    + '</div>'
-    + '<div class="evshotcap">' + evShotWhen(sh) + '</div>';
+    + '<div class="evshotcap">' + evShotWhen(sh) + '</div>'
+    + '</div>';
 }
 
 /* 打开一条事件后展开的内容（0.9.139 起只剩「动作」）。
@@ -225,9 +228,10 @@ function evCardHtml(ev){
   const conf = (typeof ev.confidence_max === "number")
     ? " · 置信度 " + ev.confidence_max.toFixed(2) : "";
   const cats = (ev.categories && ev.categories.length) ? ev.categories : ["motion"];
-  /* 0.9.139 结构：卡片三行 ——
-     第一行：色条 + 时间/机位/标签（紧凑头部）；
-     第二行：整卡宽快照大图 + 时刻说明（有图才画，常驻不用展开）；
+  /* 0.9.145 结构：卡片两行 ——
+     第一行：色条 + 单行文字头（时间 · 机位·时长·置信度 · 标签横排）；
+     第二行：整卡宽快照大图（有图才画，常驻不用展开），快照时刻说明
+     叠在图上（底部渐变），不在图下另占一行；
      第三行（展开时）：动作区（按钮与播不了的原因）。
      检测框仍只在展开/放大时去问服务端（200 条列表不为叠框发 200 个请求），
      框进来后叠在常驻大图上。 */
@@ -370,8 +374,9 @@ function evZoomClose(){
    文案保留原句（老用户认得这句），骨架垫在它下面。 */
 function evSkeleton(n){
   let out = "";
+  /* 0.9.145 文字头压成一行：骨架也只给一条文字灰条 + 一块 16:9 大图灰块。 */
   for(let i = 0; i < n; i++)
-    out += '<div class="evsk"><span></span><b></b><i></i></div>';
+    out += '<div class="evsk"><span></span><i></i></div>';
   return out;
 }
 
