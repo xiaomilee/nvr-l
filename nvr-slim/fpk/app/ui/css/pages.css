@@ -496,6 +496,14 @@ html[data-theme="dark"] .logbtn[disabled]{opacity:.3}
 .expgo{background:var(--primary);border-color:var(--primary);color:#fff}
 .expgo[disabled]{opacity:.45}
 .evwrap{flex:1;overflow-y:auto;padding:11px 16px 20px;-webkit-overflow-scrolling:touch}
+/* 筛选条收展（0.9.146）：列表下滚收起（约 160px 高度让给内容）、上滚展开、
+   贴近顶部常展开（events.js 的滚动监听切 hid）。动画用 grid-template-rows
+   1fr→0fr 而不是 max-height：不用猜内容多高（"更多筛选"展开时更高），
+   也不会出现"先空转过半程才碰到内容"的迟滞。旧内核不支持就一步收放，
+   不影响功能。active 状态下收着的筛选条仍有一层 surface 底色可依。 */
+.evfilters{display:grid;grid-template-rows:1fr;transition:grid-template-rows .22s ease}
+.evfilters.hid{grid-template-rows:0fr}
+.evfilters-in{min-height:0;overflow:hidden}
 /* 0.9.138 卡片改两行结构：第一行（色条+文字+缩略图），第二行（展开详情整卡宽）。
    flex-wrap 让 .evopen 换到第二行并独占一行；行距由 gap 兼管。 */
 .evcard{display:flex;flex-wrap:wrap;align-items:stretch;gap:10px;background:var(--surface);

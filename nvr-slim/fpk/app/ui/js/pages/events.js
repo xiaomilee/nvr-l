@@ -736,3 +736,25 @@ function evGo(delta){
   bind("evTo", "to", false);
   bind("evMinDur", "minDur", true);
 })();
+
+/* ---------------- 筛选条收展（0.9.146） ----------------
+   列表向下滚 = 用户在埋头翻历史，筛选条收起把高度让给内容；
+   向上滚 = 用户多半想换条件，筛选条回来。三条阈值规则：
+   - 顶部 8px 内永远展开：还没滚起来，收了只会让人找不到入口；
+   - ±6px 的死区：惯性滚动里 scrollTop 每帧抖一两像素，没死区会来回闪；
+   - 只在滚动事件里切 class，不碰渲染循环：renderEvList 每次重画列表内容，
+     滚动位置是浏览器自己的状态，两边互不知晓、互不干扰。 */
+(function(){
+  const list = document.getElementById("evList");
+  const bar = document.getElementById("evFilters");
+  if(!list || !bar) return;
+  let lastY = 0;
+  list.addEventListener("scroll", ()=>{
+    const y = list.scrollTop;
+    if(y < 8){ bar.classList.remove("hid"); lastY = y; return; }
+    const dy = y - lastY;
+    if(dy > 6) bar.classList.add("hid");
+    else if(dy < -6) bar.classList.remove("hid");
+    lastY = y;
+  }, {passive:true});
+})();

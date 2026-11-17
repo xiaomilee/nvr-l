@@ -854,6 +854,14 @@ html[data-theme="dark"] .logbtn[disabled]{opacity:.3}
 .expgo{background:var(--primary);border-color:var(--primary);color:#fff}
 .expgo[disabled]{opacity:.45}
 .evwrap{flex:1;overflow-y:auto;padding:11px 16px 20px;-webkit-overflow-scrolling:touch}
+/* 筛选条收展（0.9.146）：列表下滚收起（约 160px 高度让给内容）、上滚展开、
+   贴近顶部常展开（events.js 的滚动监听切 hid）。动画用 grid-template-rows
+   1fr→0fr 而不是 max-height：不用猜内容多高（"更多筛选"展开时更高），
+   也不会出现"先空转过半程才碰到内容"的迟滞。旧内核不支持就一步收放，
+   不影响功能。active 状态下收着的筛选条仍有一层 surface 底色可依。 */
+.evfilters{display:grid;grid-template-rows:1fr;transition:grid-template-rows .22s ease}
+.evfilters.hid{grid-template-rows:0fr}
+.evfilters-in{min-height:0;overflow:hidden}
 /* 0.9.138 卡片改两行结构：第一行（色条+文字+缩略图），第二行（展开详情整卡宽）。
    flex-wrap 让 .evopen 换到第二行并独占一行；行距由 gap 兼管。 */
 .evcard{display:flex;flex-wrap:wrap;align-items:stretch;gap:10px;background:var(--surface);
@@ -1872,6 +1880,10 @@ body.fsmode.rail #fsTools button span{display:none}
           </button>
         </div>
       </div>
+      <!-- 0.9.146 筛选条收展容器：列表下滚收起（把高度让给内容）、上滚展开、
+           贴近顶部常展开。收展动画走 grid-template-rows 1fr→0fr（对内容高度
+           自适应，不写死 max-height），细节见 pages.css 与 events.js。 -->
+      <div class="evfilters" id="evFilters"><div class="evfilters-in">
       <div class="evbar" id="evDayBar"></div>
       <div class="evbar" id="evCamBar"></div>
       <div class="evbar" id="evCatBar"></div>
@@ -1889,6 +1901,7 @@ body.fsmode.rail #fsTools button span{display:none}
         </label>
         <div class="evhint">留空 = 整天 · 时长按事件本身算（秒）· 条件只影响本次列表</div>
       </div>
+      </div></div>
       <div class="evwrap" id="evList"></div>
       <!-- 机位筛选弹层（0.9.132）：从横向滚动 chips 改成底部弹层，手机一眼看全、可多选 -->
       <div class="evcampop" id="evCamMask" hidden></div>
@@ -11321,6 +11334,28 @@ function evGo(delta){
   bind("evFrom", "from", false);
   bind("evTo", "to", false);
   bind("evMinDur", "minDur", true);
+})();
+
+/* ---------------- 筛选条收展（0.9.146） ----------------
+   列表向下滚 = 用户在埋头翻历史，筛选条收起把高度让给内容；
+   向上滚 = 用户多半想换条件，筛选条回来。三条阈值规则：
+   - 顶部 8px 内永远展开：还没滚起来，收了只会让人找不到入口；
+   - ±6px 的死区：惯性滚动里 scrollTop 每帧抖一两像素，没死区会来回闪；
+   - 只在滚动事件里切 class，不碰渲染循环：renderEvList 每次重画列表内容，
+     滚动位置是浏览器自己的状态，两边互不知晓、互不干扰。 */
+(function(){
+  const list = document.getElementById("evList");
+  const bar = document.getElementById("evFilters");
+  if(!list || !bar) return;
+  let lastY = 0;
+  list.addEventListener("scroll", ()=>{
+    const y = list.scrollTop;
+    if(y < 8){ bar.classList.remove("hid"); lastY = y; return; }
+    const dy = y - lastY;
+    if(dy > 6) bar.classList.add("hid");
+    else if(dy < -6) bar.classList.remove("hid");
+    lastY = y;
+  }, {passive:true});
 })();
 /* @@js:end */
 
